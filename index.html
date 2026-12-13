@@ -4,7 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>AI 비서실 · 피클 × 메타 뮤즈</title>
-<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="config.js"></script>
 <style>
   :root {
@@ -121,6 +120,13 @@
     padding: 0 16px; font-size: 13.5px; font-weight: 700; cursor: pointer; flex-shrink: 0;
   }
 
+  .gh-btn {
+    display: inline-flex; align-items: center; gap: 8px; text-decoration: none;
+    background: #24292f; color: #fff; border-radius: 12px; padding: 12px 18px;
+    font-size: 14px; font-weight: 700;
+  }
+  .gh-btn:hover { background: #111827; }
+
   .directive-box { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .select-row { display: flex; gap: 6px; }
 </style>
@@ -135,8 +141,8 @@
   <div class="gate" id="gate">
     <div class="gate-card">
       <h2>🔐 비서실 입장</h2>
-      <p>허용된 Google 계정으로 로그인하면<br>피클과 메타 뮤즈의 회의실이 열립니다.</p>
-      <div id="g_id_signin"></div>
+      <p>허용된 GitHub 계정(@kiha-sys)으로 로그인하면<br>피클과 메타 뮤즈의 회의실이 열립니다.</p>
+      <a class="gh-btn" id="ghLogin" href="#">🐙 GitHub로 로그인</a>
       <div id="authErr" style="color:#DC2626;font-size:12px;margin-top:10px;"></div>
     </div>
   </div>
@@ -359,29 +365,68 @@ function enterApp() {
   pollTimer = setInterval(syncFeed, 28000);
 }
 
-window.onload = () => {
-  if (getToken()) { enterApp(); return; }
-  if (window.google && google.accounts && CFG.GOOGLE_CLIENT_ID) {
-    google.accounts.id.initialize({
-      client_id: CFG.GOOGLE_CLIENT_ID,
-      callback: async (resp) => {
-        try {
-          const r = await fetch((CFG.RELAY_URL || "") + "/api/auth/google", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id_token: resp.credential })
-          });
-          if (!r.ok) throw new Error(await r.text());
-          const d = await r.json();
-          sessionStorage.setItem(TOKEN_KEY, d.token);
-          enterApp();
-        } catch (e) {
-          document.getElementById("authErr").textContent = "로그인 실패: 허용된 이메일인지 확인해 주세요.";
-        }
-      }
-    });
-    google.accounts.id.renderButton(document.getElementById("g_id_signin"), { theme: "outline", size: "large" });
+const GH_STATE_KEY = "ai_office_gh_state";
+
+function isConfigured(v) { return typeof v === "string" && v.indexOf("REPLACE") !== 0 && v.length > 5; }
+
+function startGitHubLogin() {
+  if (!isConfigured(CFG.GITHUB_CLIENT_ID)) {
+    document.getElementById("authErr").textContent = "GITHUB_CLIENT_ID가 설정되지 않았습니다.";
+    return;
   }
+  const redirectUri = location.origin + location.pathname;
+  const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  sessionStorage.setItem(GH_STATE_KEY, state);
+  const q = new URLSearchParams({
+    client_id: CFG.GITHUB_CLIENT_ID,
+    redirect_uri: redirectUri,
+    scope: "read:user user:email",
+    state,
+    allow_signup: "false"
+  });
+  location.href = "https://github.com/login/oauth/authorize?" + q.toString();
+}
+
+async function handleGitHubCallback() {
+  const params = new URLSearchParams(location.search);
+  const code = params.get("code");
+  if (!code) return false;
+  const state = params.get("state") || "";
+  const saved = sessionStorage.getItem(GH_STATE_KEY) || "";
+  sessionStorage.removeItem(GH_STATE_KEY);
+  const clean = () => history.replaceState(null, "", location.pathname);
+  if (saved && state && saved !== state) {
+    document.getElementById("authErr").textContent = "로그인 확인값(state)이 일치하지 않습니다. 다시 시도해 주세요.";
+    clean();
+    return false;
+  }
+  try {
+    const r = await fetch((CFG.RELAY_URL || "") + "/api/auth/github", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, redirect_uri: location.origin + location.pathname, state })
+    });
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    sessionStorage.setItem(TOKEN_KEY, d.token);
+    clean();
+    enterApp();
+    return true;
+  } catch (e) {
+    document.getElementById("authErr").textContent = "로그인 실패: 허용된 계정(@kiha-sys)인지 확인해 주세요.";
+    clean();
+    return false;
+  }
+}
+
+document.getElementById("ghLogin").addEventListener("click", (e) => {
+  e.preventDefault();
+  startGitHubLogin();
+});
+
+window.onload = async () => {
+  if (getToken()) { enterApp(); return; }
+  if (await handleGitHubCallback()) return;
 };
 </script>
 </body>
